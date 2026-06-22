@@ -32,6 +32,10 @@
     form: document.getElementById('search-form'),
     input: document.getElementById('search-input'),
     status: document.getElementById('search-status'),
+    searchPanel: document.getElementById('search-panel'),
+    searchToggle: document.getElementById('search-toggle'),
+    selectedPanel: document.querySelector('.selected'),
+    selectedToggle: document.getElementById('selected-toggle'),
     resultList: document.getElementById('result-list'),
     resultsCount: document.getElementById('results-count'),
     selectedList: document.getElementById('selected-list'),
@@ -48,6 +52,8 @@
   var map = {
     svg: null,
     overlay: null,
+    boothPopup: null,
+    activeBooth: null,
     originalViewBox: null,
     viewBox: null,
     pointers: new Map(),
@@ -109,7 +115,7 @@
   function search(query) {
     var norm = normalizeText(query);
     var compact = compactText(query);
-    if (!norm && !compact) return [];
+    if (!norm && !compact) return exhibitors.slice().sort(compareItems);
 
     return exhibitors
       .map(function (item) {
@@ -120,14 +126,18 @@
       })
       .sort(function (a, b) {
         if (a.score !== b.score) return a.score - b.score;
-        var boothCompare = collator.compare(a.item.displayBooth, b.item.displayBooth);
-        if (boothCompare !== 0) return boothCompare;
-        return collator.compare(a.item.displayName, b.item.displayName);
+        return compareItems(a.item, b.item);
       })
       .slice(0, 80)
       .map(function (entry) {
         return entry.item;
       });
+  }
+
+  function compareItems(a, b) {
+    var boothCompare = collator.compare(a.displayBooth, b.displayBooth);
+    if (boothCompare !== 0) return boothCompare;
+    return collator.compare(a.displayName, b.displayName);
   }
 
   function scoreItem(item, norm, compact) {
@@ -160,6 +170,13 @@
       li.className = 'result-item';
       li.dataset.key = item.key;
 
+      var select = document.createElement('button');
+      select.type = 'button';
+      select.className = 'result-select';
+      select.dataset.addKey = item.key;
+      select.classList.toggle('is-added', selected.has(item.key));
+      select.setAttribute('aria-label', item.displayName + ' 저장');
+
       var main = document.createElement('div');
       main.className = 'item-main';
 
@@ -175,17 +192,8 @@
       subtitle.textContent = getSubtitle(item);
 
       main.append(title, subtitle);
-
-      var add = document.createElement('button');
-      add.type = 'button';
-      add.className = 'result-add';
-      add.dataset.addKey = item.key;
-      add.title = '목록에 추가';
-      add.setAttribute('aria-label', item.displayName + ' 추가');
-      add.textContent = selected.has(item.key) ? '✓' : '+';
-      add.classList.toggle('is-added', selected.has(item.key));
-
-      li.append(main, add);
+      select.append(main);
+      li.append(select);
       els.resultList.append(li);
     });
   }
@@ -206,11 +214,11 @@
     if (!exhibitors.length) {
       setStatus('참가사 데이터가 없습니다. tools/update-sibf-assets.ps1을 실행해 data/exhibitors.js를 생성하세요.', true);
     } else if (!query.trim()) {
-      setStatus('검색어를 입력하면 결과가 표시됩니다.', false);
+      setStatus('전체 참가사 ' + results.length + '개를 표시 중입니다.', false);
     } else if (!results.length) {
       setStatus('일치하는 참가사나 부스가 없습니다.', true);
     } else {
-      setStatus(results.length + '개 결과가 있습니다. + 버튼이나 Enter로 목록에 추가하세요.', false);
+      setStatus(results.length + '개 결과가 있습니다. 항목을 누르면 저장됩니다.', false);
     }
   }
 
@@ -237,35 +245,38 @@
     }
   }
 
+  function clearSearchInput() {
+    els.input.value = '';
+    renderResults(search(''));
+  }
+
   function addItem(item, shouldFit) {
     if (!item) return;
     selected.set(item.key, item);
     saveSelected();
     renderSelected();
-    renderResults(search(els.input.value));
+    clearSearchInput();
     renderHighlights();
+    refreshBoothPopup();
     if (map.svg && !getBoothNode(item.booth)) {
-      setStatus(item.displayBooth + '은 지도 SVG에서 찾지 못해 목록에만 추가했습니다.', true);
+      setStatus(item.displayBooth + '은 지도 SVG에서 찾지 못해 목록에만 저장했습니다.', true);
     } else {
-      setStatus(item.displayBooth + ' 위치를 목록에 추가했습니다.', false);
+      setStatus(item.displayBooth + ' 위치를 저장했습니다.', false);
     }
     if (shouldFit !== false) fitSelectedItems();
   }
 
   function addFirstResult() {
+    if (!els.input.value.trim()) {
+      updateSearch();
+      return;
+    }
     var results = search(els.input.value);
     if (!results.length) {
-      setStatus('추가할 검색 결과가 없습니다.', true);
+      setStatus('저장할 검색 결과가 없습니다.', true);
       return;
     }
     addItem(results[0], true);
-  }
-
-  function addFirstByBooth(boothId) {
-    var rows = boothRows.get(boothId) || [];
-    if (!rows.length) return;
-    var target = rows.find(function (item) { return !selected.has(item.key); }) || rows[0];
-    addItem(target, true);
   }
 
   function removeItem(key) {
@@ -274,6 +285,7 @@
     renderSelected();
     renderResults(search(els.input.value));
     renderHighlights();
+    refreshBoothPopup();
   }
 
   function clearSelected() {
@@ -283,13 +295,16 @@
     renderSelected();
     renderResults(search(els.input.value));
     renderHighlights();
+    refreshBoothPopup();
   }
 
   function renderSelected() {
     var items = Array.from(selected.values());
+    var boothNumbers = getBoothNumberMap();
     els.selectedList.replaceChildren();
     els.selectedCount.textContent = String(items.length);
     els.selectedEmpty.classList.toggle('is-hidden', items.length > 0);
+    els.selectedPanel.classList.toggle('has-selection', items.length > 0);
 
     items.forEach(function (item) {
       var color = getBoothColor(item.booth);
@@ -297,9 +312,11 @@
       li.className = 'selected-item';
       li.dataset.key = item.key;
 
-      var swatch = document.createElement('span');
-      swatch.className = 'item-swatch';
-      swatch.style.backgroundColor = color;
+      var index = document.createElement('span');
+      index.className = 'item-index';
+      index.style.backgroundColor = color;
+      index.style.color = readableTextColor(color);
+      index.textContent = String(boothNumbers.get(item.booth) || 1);
 
       var main = document.createElement('div');
       main.className = 'item-main';
@@ -336,9 +353,19 @@
       remove.textContent = '×';
 
       actions.append(show, remove);
-      li.append(swatch, main, actions);
+      li.append(index, main, actions);
       els.selectedList.append(li);
     });
+  }
+
+  function getBoothNumberMap() {
+    var numbers = new Map();
+    var order = 1;
+    groupSelectedByBooth().forEach(function (_, booth) {
+      numbers.set(booth, order);
+      order += 1;
+    });
+    return numbers;
   }
 
   function getBoothColor(booth) {
@@ -379,6 +406,11 @@
 
     map.overlay = createSvg('g', { id: 'selection-layer', 'pointer-events': 'none' });
     map.svg.append(map.overlay);
+    map.boothPopup = document.createElement('section');
+    map.boothPopup.className = 'booth-popup';
+    map.boothPopup.setAttribute('aria-live', 'polite');
+    map.boothPopup.hidden = true;
+    els.mapStage.append(map.boothPopup);
     markKnownBooths();
     bindMapControls();
     renderHighlights();
@@ -457,7 +489,7 @@
       node.classList.add('booth-hotspot');
       node.setAttribute('tabindex', '0');
       node.setAttribute('role', 'button');
-      node.setAttribute('aria-label', booth + ' 부스 추가');
+      node.setAttribute('aria-label', booth + ' 부스 저장');
     });
   }
 
@@ -528,8 +560,12 @@
         event.preventDefault();
         return;
       }
-      var booth = findBoothFromTarget(event.target);
-      if (booth) addFirstByBooth(booth);
+      var booth = findBoothFromEvent(event);
+      if (booth) {
+        showBoothInfo(booth);
+      } else {
+        hideBoothInfo();
+      }
     });
 
     map.svg.addEventListener('keydown', function (event) {
@@ -537,12 +573,14 @@
       var booth = findBoothFromTarget(event.target);
       if (!booth) return;
       event.preventDefault();
-      addFirstByBooth(booth);
+      showBoothInfo(booth);
     });
   }
 
   function endPointer(event) {
     if (!map.pointers.has(event.pointerId)) return;
+    var wasTap = map.pointers.size === 1 && !map.moved;
+    var tapBooth = wasTap ? findBoothFromEvent(event) : null;
     map.pointers.delete(event.pointerId);
     try {
       map.svg.releasePointerCapture(event.pointerId);
@@ -568,7 +606,12 @@
     }
 
     map.svg.classList.remove('is-panning');
-    map.suppressClick = map.moved;
+    if (tapBooth) {
+      showBoothInfo(tapBooth);
+      map.suppressClick = true;
+    } else {
+      map.suppressClick = map.moved;
+    }
     map.drag = null;
     map.pinch = null;
     window.setTimeout(function () {
@@ -583,6 +626,95 @@
       node = node.parentNode;
     }
     return null;
+  }
+
+  function findBoothFromEvent(event) {
+    return findBoothFromTarget(event.target) || findBoothFromPoint(event.clientX, event.clientY);
+  }
+
+  function findBoothFromPoint(clientX, clientY) {
+    if (!document.elementsFromPoint || !isFinite(clientX) || !isFinite(clientY)) return null;
+    var stack = document.elementsFromPoint(clientX, clientY);
+    for (var i = 0; i < stack.length; i += 1) {
+      var booth = findBoothFromTarget(stack[i]);
+      if (booth) return booth;
+    }
+    return null;
+  }
+
+  function showBoothInfo(booth) {
+    var rows = (boothRows.get(booth) || []).slice().sort(compareItems);
+    if (!rows.length || !map.boothPopup) return;
+    map.activeBooth = booth;
+    renderBoothPopup(rows);
+    map.boothPopup.hidden = false;
+    setStatus(rows[0].displayBooth + ' 부스의 참가사 ' + rows.length + '개를 표시 중입니다.', false);
+  }
+
+  function renderBoothPopup(rows) {
+    map.boothPopup.replaceChildren();
+
+    var head = document.createElement('div');
+    head.className = 'booth-popup__head';
+
+    var titleWrap = document.createElement('div');
+    titleWrap.className = 'booth-popup__title-wrap';
+
+    var booth = document.createElement('span');
+    booth.className = 'booth-popup__booth';
+    booth.textContent = rows[0].displayBooth;
+
+    var title = document.createElement('strong');
+    title.className = 'booth-popup__title';
+    title.textContent = '참가사 ' + rows.length + '개';
+
+    var close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'booth-popup__close';
+    close.dataset.closeBoothPopup = 'true';
+    close.setAttribute('aria-label', '부스 정보 닫기');
+    close.textContent = '×';
+
+    titleWrap.append(booth, title);
+    head.append(titleWrap, close);
+
+    var list = document.createElement('ol');
+    list.className = 'booth-popup__list';
+
+    rows.forEach(function (item) {
+      var li = document.createElement('li');
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'booth-popup__item';
+      button.dataset.popupKey = item.key;
+      button.classList.toggle('is-added', selected.has(item.key));
+      button.setAttribute('aria-label', item.displayName + ' 저장');
+
+      var name = document.createElement('span');
+      name.className = 'booth-popup__name';
+      name.textContent = item.displayName;
+
+      var subtitle = document.createElement('span');
+      subtitle.className = 'booth-popup__subtitle';
+      subtitle.textContent = getSubtitle(item);
+
+      button.append(name, subtitle);
+      li.append(button);
+      list.append(li);
+    });
+
+    map.boothPopup.append(head, list);
+  }
+
+  function refreshBoothPopup() {
+    if (!map.activeBooth || !map.boothPopup || map.boothPopup.hidden) return;
+    var rows = (boothRows.get(map.activeBooth) || []).slice().sort(compareItems);
+    if (rows.length) renderBoothPopup(rows);
+  }
+
+  function hideBoothInfo() {
+    map.activeBooth = null;
+    if (map.boothPopup) map.boothPopup.hidden = true;
   }
 
   function getPointerList() {
@@ -728,7 +860,7 @@
 
       node.classList.add('is-selected');
       var color = getBoothColor(booth);
-      var padded = expandBBox(box, Math.max(18, Math.min(90, Math.max(box.width, box.height) * 0.08)));
+      var padded = expandBBox(box, Math.max(3, Math.min(10, Math.max(box.width, box.height) * 0.025)));
 
       var halo = createSvg('rect', {
         class: 'selection-halo',
@@ -736,8 +868,8 @@
         y: padded.y,
         width: padded.width,
         height: padded.height,
-        rx: 10,
-        'stroke-width': Math.max(18, Math.min(42, Math.max(padded.width, padded.height) * 0.035))
+        rx: 4,
+        'stroke-width': Math.max(5, Math.min(14, Math.max(padded.width, padded.height) * 0.015))
       });
 
       var ring = createSvg('rect', {
@@ -746,10 +878,10 @@
         y: padded.y,
         width: padded.width,
         height: padded.height,
-        rx: 10,
+        rx: 4,
         fill: color,
         stroke: color,
-        'stroke-width': Math.max(8, Math.min(24, Math.max(padded.width, padded.height) * 0.018))
+        'stroke-width': Math.max(3, Math.min(8, Math.max(padded.width, padded.height) * 0.008))
       });
 
       var pin = createPin(box, color, String(order));
@@ -761,7 +893,7 @@
   function createPin(box, color, label) {
     var centerX = box.x + box.width / 2;
     var centerY = box.y + box.height / 2;
-    var radius = Math.max(26, Math.min(46, Math.max(box.width, box.height) * 0.12));
+    var radius = Math.max(16, Math.min(38, Math.max(box.width, box.height) * 0.22));
     var group = createSvg('g', {
       class: 'selection-pin',
       transform: 'translate(' + centerX + ' ' + centerY + ')',
@@ -770,6 +902,7 @@
     var circle = createSvg('circle', { r: radius, fill: color });
     var text = createSvg('text', { y: 1 });
     text.style.fill = readableTextColor(color);
+    text.style.fontSize = Math.max(16, Math.min(32, radius * 1.05)) + 'px';
     text.textContent = label;
     group.append(circle, text);
     return group;
@@ -834,10 +967,41 @@
 
     els.input.addEventListener('input', updateSearch);
 
+    if (els.searchToggle) {
+      els.searchToggle.addEventListener('click', function () {
+        var collapsed = els.searchPanel.classList.toggle('is-collapsed');
+        els.searchToggle.setAttribute('aria-expanded', String(!collapsed));
+        if (!collapsed) {
+          window.setTimeout(function () { els.input.focus(); }, 0);
+        }
+      });
+    }
+
+    if (els.selectedToggle) {
+      els.selectedToggle.addEventListener('click', function () {
+        var collapsed = els.selectedPanel.classList.toggle('is-collapsed');
+        els.selectedToggle.setAttribute('aria-expanded', String(!collapsed));
+      });
+    }
+
     els.resultList.addEventListener('click', function (event) {
       var button = event.target.closest('[data-add-key]');
       if (!button) return;
       var item = itemsByKey.get(button.dataset.addKey);
+      addItem(item, true);
+    });
+
+    els.mapStage.addEventListener('click', function (event) {
+      var close = event.target.closest('[data-close-booth-popup]');
+      if (close) {
+        hideBoothInfo();
+        return;
+      }
+
+      var popupItem = event.target.closest('[data-popup-key]');
+      if (!popupItem) return;
+      var item = itemsByKey.get(popupItem.dataset.popupKey);
+      if (!item) return;
       addItem(item, true);
     });
 
@@ -863,7 +1027,6 @@
   function init() {
     bindEvents();
     restoreSelected();
-    renderResults([]);
     renderSelected();
     updateSearch();
     loadMap();
