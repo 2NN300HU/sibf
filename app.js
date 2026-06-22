@@ -54,6 +54,7 @@
     overlay: null,
     boothPopup: null,
     activeBooth: null,
+    hoveredBooth: null,
     originalViewBox: null,
     viewBox: null,
     pointers: new Map(),
@@ -554,6 +555,20 @@
 
     map.svg.addEventListener('pointerup', endPointer);
     map.svg.addEventListener('pointercancel', endPointer);
+    map.svg.addEventListener('pointerover', function (event) {
+      var booth = findBoothFromTarget(event.target);
+      if (booth) setHoveredBooth(booth);
+    });
+    map.svg.addEventListener('pointerout', function (event) {
+      var booth = findBoothFromTarget(event.target);
+      if (!booth) return;
+      var nextBooth = findBoothFromTarget(event.relatedTarget);
+      if (nextBooth === booth) return;
+      setHoveredBooth(nextBooth);
+    });
+    map.svg.addEventListener('pointerleave', function () {
+      setHoveredBooth(null);
+    });
 
     map.svg.addEventListener('click', function (event) {
       if (map.suppressClick) {
@@ -640,6 +655,19 @@
       if (booth) return booth;
     }
     return null;
+  }
+
+  function setHoveredBooth(booth) {
+    if (map.hoveredBooth === booth) return;
+    map.hoveredBooth = booth;
+    updateSelectionHover();
+  }
+
+  function updateSelectionHover() {
+    if (!map.overlay) return;
+    map.overlay.querySelectorAll('.selection-marker').forEach(function (marker) {
+      marker.classList.toggle('is-hovered', marker.dataset.booth === map.hoveredBooth);
+    });
   }
 
   function showBoothInfo(booth) {
@@ -860,52 +888,44 @@
 
       node.classList.add('is-selected');
       var color = getBoothColor(booth);
-      var padded = expandBBox(box, Math.max(3, Math.min(10, Math.max(box.width, box.height) * 0.025)));
 
-      var halo = createSvg('rect', {
-        class: 'selection-halo',
-        x: padded.x,
-        y: padded.y,
-        width: padded.width,
-        height: padded.height,
-        rx: 4,
-        'stroke-width': Math.max(5, Math.min(14, Math.max(padded.width, padded.height) * 0.015))
+      var marker = createSvg('g', {
+        class: 'selection-marker',
+        'data-booth': booth,
+        'pointer-events': 'none'
       });
 
-      var ring = createSvg('rect', {
-        class: 'selection-ring',
-        x: padded.x,
-        y: padded.y,
-        width: padded.width,
-        height: padded.height,
-        rx: 4,
-        fill: color,
-        stroke: color,
-        'stroke-width': Math.max(3, Math.min(8, Math.max(padded.width, padded.height) * 0.008))
+      var fill = createSvg('rect', {
+        class: 'selection-fill',
+        x: box.x,
+        y: box.y,
+        width: box.width,
+        height: box.height,
+        fill: color
       });
 
-      var pin = createPin(box, color, String(order));
-      map.overlay.append(halo, ring, pin);
+      var number = createSelectionNumber(box, color, String(order));
+      marker.append(fill, number);
+      map.overlay.append(marker);
       order += 1;
     });
+    updateSelectionHover();
   }
 
-  function createPin(box, color, label) {
+  function createSelectionNumber(box, color, label) {
     var centerX = box.x + box.width / 2;
     var centerY = box.y + box.height / 2;
-    var radius = Math.max(16, Math.min(38, Math.max(box.width, box.height) * 0.22));
-    var group = createSvg('g', {
-      class: 'selection-pin',
-      transform: 'translate(' + centerX + ' ' + centerY + ')',
+    var size = Math.max(15, Math.min(38, Math.max(box.width, box.height) * 0.28));
+    var text = createSvg('text', {
+      class: 'selection-number',
+      x: centerX,
+      y: centerY,
       'pointer-events': 'none'
     });
-    var circle = createSvg('circle', { r: radius, fill: color });
-    var text = createSvg('text', { y: 1 });
     text.style.fill = readableTextColor(color);
-    text.style.fontSize = Math.max(16, Math.min(32, radius * 1.05)) + 'px';
+    text.style.fontSize = size + 'px';
     text.textContent = label;
-    group.append(circle, text);
-    return group;
+    return text;
   }
 
   function readableTextColor(hex) {
@@ -959,6 +979,22 @@
     return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
   }
 
+  function isMobileLayout() {
+    return window.matchMedia && window.matchMedia('(max-width: 980px)').matches;
+  }
+
+  function setPanelCollapsed(panel, toggle, collapsed) {
+    if (!panel || !toggle) return;
+    panel.classList.toggle('is-collapsed', collapsed);
+    toggle.setAttribute('aria-expanded', String(!collapsed));
+  }
+
+  function collapseMobilePanels() {
+    if (!isMobileLayout()) return;
+    setPanelCollapsed(els.searchPanel, els.searchToggle, true);
+    setPanelCollapsed(els.selectedPanel, els.selectedToggle, true);
+  }
+
   function bindEvents() {
     els.form.addEventListener('submit', function (event) {
       event.preventDefault();
@@ -972,6 +1008,7 @@
         var collapsed = els.searchPanel.classList.toggle('is-collapsed');
         els.searchToggle.setAttribute('aria-expanded', String(!collapsed));
         if (!collapsed) {
+          if (isMobileLayout()) setPanelCollapsed(els.selectedPanel, els.selectedToggle, true);
           window.setTimeout(function () { els.input.focus(); }, 0);
         }
       });
@@ -981,6 +1018,7 @@
       els.selectedToggle.addEventListener('click', function () {
         var collapsed = els.selectedPanel.classList.toggle('is-collapsed');
         els.selectedToggle.setAttribute('aria-expanded', String(!collapsed));
+        if (!collapsed && isMobileLayout()) setPanelCollapsed(els.searchPanel, els.searchToggle, true);
       });
     }
 
@@ -1029,6 +1067,7 @@
     restoreSelected();
     renderSelected();
     updateSearch();
+    collapseMobilePanels();
     loadMap();
   }
 

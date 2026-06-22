@@ -204,7 +204,7 @@ h2 {
 }
 
 .search input:focus {
-  box-shadow: 0 0 0 3px rgba(0, 212, 106, 0.28);
+  box-shadow: 0 0 0 3px rgba(47, 128, 237, 0.28);
 }
 
 .status {
@@ -480,7 +480,7 @@ h2 {
   position: absolute;
   top: 18px;
   left: 18px;
-  z-index: 5;
+  z-index: 25;
   display: flex;
   gap: 8px;
 }
@@ -542,7 +542,21 @@ h2 {
 }
 
 .booth-hotspot:hover {
-  filter: drop-shadow(0 0 7px rgba(0, 212, 106, 0.75));
+  filter: drop-shadow(0 0 5px rgba(17, 17, 17, 0.45));
+}
+
+.booth-hotspot:hover rect {
+  fill: #111111 !important;
+}
+
+.booth-hotspot:hover path,
+.booth-hotspot:hover text {
+  fill: #ffffff !important;
+}
+
+.booth-hotspot.is-selected path,
+.booth-hotspot.is-selected text {
+  opacity: 0;
 }
 
 .booth-popup[hidden] {
@@ -669,36 +683,26 @@ h2 {
   line-height: 1.35;
 }
 
-.selection-halo {
-  fill: rgba(255, 255, 255, 0.18);
-  stroke: #ffffff;
-  stroke-linejoin: round;
+.selection-fill {
+  fill-opacity: 0.5;
   pointer-events: none;
 }
 
-.selection-ring {
-  fill-opacity: 0.16;
-  stroke-linejoin: round;
-  pointer-events: none;
-}
-
-.selection-pin circle {
-  stroke: #ffffff;
-  stroke-width: 4;
-  paint-order: stroke;
-}
-
-.selection-pin text {
+.selection-number {
   fill: #111;
-  font-size: 46px;
-  font-weight: 900;
+  font-weight: 600;
   text-anchor: middle;
   dominant-baseline: central;
   pointer-events: none;
 }
 
+.selection-marker.is-hovered .selection-number {
+  fill: #ffffff !important;
+}
+
 @media (max-width: 980px) {
   .app {
+    --search-float-height: 280px;
     display: flex;
     flex-direction: column;
     min-height: 100dvh;
@@ -724,11 +728,12 @@ h2 {
     order: 1;
     position: sticky;
     top: 0;
-    z-index: 20;
-    flex: 0 0 auto;
-    max-height: 58dvh;
+    z-index: 31;
+    flex: 0 0 44px;
+    max-height: none;
+    overflow: visible;
     border-bottom: 1px solid var(--line-strong);
-    box-shadow: 0 8px 20px rgba(17, 17, 17, 0.08);
+    box-shadow: none;
   }
 
   .search-tab,
@@ -741,8 +746,20 @@ h2 {
   }
 
   .search-panel__content {
-    max-height: calc(58dvh - 44px);
+    position: fixed;
+    top: 44px;
+    right: 0;
+    left: 0;
+    z-index: 35;
+    height: var(--search-float-height);
+    max-height: var(--search-float-height);
     overflow: hidden;
+    border-bottom: 1px solid var(--line-strong);
+    background: var(--panel);
+  }
+
+  .search-panel:not(.is-collapsed) + .selected {
+    transform: translateY(var(--search-float-height, 0px));
   }
 
   .search {
@@ -777,18 +794,21 @@ h2 {
   .map-area {
     order: 3;
     min-height: 0;
-    height: clamp(340px, 56dvh, 560px);
+    height: calc(100vh - 88px);
+    height: calc(100dvh - 88px);
     border-bottom: 1px solid var(--line-strong);
   }
 
   .map-toolbar {
+    position: absolute;
     top: auto;
-    right: auto;
-    bottom: 12px;
-    left: 50%;
-    width: max-content;
-    max-width: calc(100% - 24px);
-    transform: translateX(-50%);
+    right: 8px;
+    bottom: 8px;
+    left: auto;
+    flex-direction: column;
+    width: auto;
+    max-width: none;
+    transform: none;
     gap: 6px;
     padding: 6px;
     border: 1px solid rgba(17, 17, 17, 0.18);
@@ -809,17 +829,28 @@ h2 {
 
   .selected {
     order: 2;
-    flex: 0 0 auto;
+    position: sticky;
+    top: 44px;
+    z-index: 30;
+    flex: 0 0 44px;
     display: flex;
     flex-direction: column;
     max-height: none;
+    overflow: visible;
     background: var(--panel);
     border-bottom: 1px solid var(--line-strong);
   }
 
   .selected__content {
-    max-height: 36dvh;
+    position: fixed;
+    top: 88px;
+    right: 0;
+    left: 0;
+    z-index: 35;
+    max-height: min(46dvh, 330px);
     overflow: hidden;
+    border-bottom: 1px solid var(--line-strong);
+    background: var(--panel);
   }
 
   .results {
@@ -843,7 +874,7 @@ h2 {
 
   .selected-list {
     display: block;
-    max-height: calc(36dvh - 38px);
+    max-height: min(38dvh, 292px);
     overflow-x: hidden;
     overflow-y: auto;
   }
@@ -864,17 +895,17 @@ h2 {
     font-size: 12px;
   }
 
-  .selected-actions .text-button {
-    width: 32px;
-    min-width: 32px;
-    padding: 0;
-    font-size: 0;
+  .selected-actions {
+    justify-content: flex-start;
+    padding: 6px 16px;
   }
 
-  .selected-actions .text-button::after {
-    content: "x";
-    font-size: 16px;
-    line-height: 1;
+  .selected-actions .text-button {
+    width: auto;
+    min-width: 0;
+    padding: 0 10px;
+    font-size: 12px;
+    white-space: nowrap;
   }
 
   .selected-item:last-child {
@@ -944,8 +975,10 @@ h2 {
   }
 
   .map-toolbar {
-    right: auto;
-    bottom: 10px;
+    right: 8px;
+    bottom: 8px;
+    left: auto;
+    transform: none;
   }
 
   .icon-button {
