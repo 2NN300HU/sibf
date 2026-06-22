@@ -15,12 +15,15 @@
   ];
 
   var collator = new Intl.Collator('ko-KR', { numeric: true, sensitivity: 'base' });
+  var STORAGE_KEY = 'sibf:selected:v1';
   var exhibitors = Array.isArray(window.SIBF_EXHIBITORS) ? window.SIBF_EXHIBITORS.map(normalizeItem) : [];
   var boothRows = new Map();
+  var itemsByKey = new Map();
   var selected = new Map();
   var boothColors = new Map();
 
   exhibitors.forEach(function (item) {
+    itemsByKey.set(item.key, item);
     if (!boothRows.has(item.booth)) boothRows.set(item.booth, []);
     boothRows.get(item.booth).push(item);
   });
@@ -47,7 +50,9 @@
     overlay: null,
     originalViewBox: null,
     viewBox: null,
+    pointers: new Map(),
     drag: null,
+    pinch: null,
     moved: false,
     suppressClick: false
   };
@@ -209,9 +214,33 @@
     }
   }
 
+  function saveSelected() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(Array.from(selected.keys())));
+    } catch (error) {
+      setStatus('선택 목록을 이 브라우저에 저장하지 못했습니다.', true);
+    }
+  }
+
+  function restoreSelected() {
+    try {
+      var raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return;
+      var keys = JSON.parse(raw);
+      if (!Array.isArray(keys)) return;
+      keys.forEach(function (key) {
+        var item = itemsByKey.get(String(key));
+        if (item) selected.set(item.key, item);
+      });
+    } catch (error) {
+      selected.clear();
+    }
+  }
+
   function addItem(item, shouldFit) {
     if (!item) return;
     selected.set(item.key, item);
+    saveSelected();
     renderSelected();
     renderResults(search(els.input.value));
     renderHighlights();
@@ -241,6 +270,7 @@
 
   function removeItem(key) {
     selected.delete(key);
+    saveSelected();
     renderSelected();
     renderResults(search(els.input.value));
     renderHighlights();
@@ -249,6 +279,7 @@
   function clearSelected() {
     selected.clear();
     boothColors.clear();
+    saveSelected();
     renderSelected();
     renderResults(search(els.input.value));
     renderHighlights();
@@ -438,19 +469,43 @@
     }, { passive: false });
 
     map.svg.addEventListener('pointerdown', function (event) {
-      if (event.button !== 0) return;
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      event.preventDefault();
+      map.pointers.set(event.pointerId, { clientX: event.clientX, clientY: event.clientY });
+      try {
+        map.svg.setPointerCapture(event.pointerId);
+      } catch (error) {
+        // Some mobile browsers may skip pointer capture after gesture changes.
+      }
+
+      if (map.pointers.size >= 2) {
+        startPinch();
+        map.svg.classList.add('is-panning');
+        return;
+      }
+
       map.drag = {
         pointerId: event.pointerId,
         clientX: event.clientX,
         clientY: event.clientY,
         viewBox: Object.assign({}, map.viewBox)
       };
+      map.pinch = null;
       map.moved = false;
       map.svg.classList.add('is-panning');
-      map.svg.setPointerCapture(event.pointerId);
     });
 
     map.svg.addEventListener('pointermove', function (event) {
+      if (!map.pointers.has(event.pointerId)) return;
+      event.preventDefault();
+      map.pointers.set(event.pointerId, { clientX: event.clientX, clientY: event.clientY });
+
+      if (map.pointers.size >= 2) {
+        if (!map.pinch) startPinch();
+        updatePinch();
+        return;
+      }
+
       if (!map.drag || map.drag.pointerId !== event.pointerId) return;
       var dx = event.clientX - map.drag.clientX;
       var dy = event.clientY - map.drag.clientY;
@@ -487,15 +542,35 @@
   }
 
   function endPointer(event) {
-    if (!map.drag || map.drag.pointerId !== event.pointerId) return;
-    map.svg.classList.remove('is-panning');
+    if (!map.pointers.has(event.pointerId)) return;
+    map.pointers.delete(event.pointerId);
     try {
       map.svg.releasePointerCapture(event.pointerId);
     } catch (error) {
       // Pointer capture may already be released by the browser.
     }
+
+    if (map.pointers.size >= 2) {
+      startPinch();
+      return;
+    }
+
+    if (map.pointers.size === 1) {
+      var pointer = getPointerList()[0];
+      map.pinch = null;
+      map.drag = {
+        pointerId: pointer.id,
+        clientX: pointer.clientX,
+        clientY: pointer.clientY,
+        viewBox: Object.assign({}, map.viewBox)
+      };
+      return;
+    }
+
+    map.svg.classList.remove('is-panning');
     map.suppressClick = map.moved;
     map.drag = null;
+    map.pinch = null;
     window.setTimeout(function () {
       map.suppressClick = false;
     }, 0);
@@ -508,6 +583,57 @@
       node = node.parentNode;
     }
     return null;
+  }
+
+  function getPointerList() {
+    var pointers = [];
+    map.pointers.forEach(function (point, id) {
+      pointers.push({ id: id, clientX: point.clientX, clientY: point.clientY });
+    });
+    return pointers;
+  }
+
+  function getPinchGeometry() {
+    var pointers = getPointerList();
+    if (pointers.length < 2) return null;
+    var a = pointers[0];
+    var b = pointers[1];
+    var dx = b.clientX - a.clientX;
+    var dy = b.clientY - a.clientY;
+    return {
+      distance: Math.max(1, Math.hypot(dx, dy)),
+      centerX: (a.clientX + b.clientX) / 2,
+      centerY: (a.clientY + b.clientY) / 2
+    };
+  }
+
+  function startPinch() {
+    var geom = getPinchGeometry();
+    if (!geom || !map.viewBox) return;
+    map.pinch = {
+      distance: geom.distance,
+      centerSvg: clientToSvgWithBox(geom.centerX, geom.centerY, map.viewBox),
+      viewBox: Object.assign({}, map.viewBox)
+    };
+    map.drag = null;
+    map.moved = true;
+  }
+
+  function updatePinch() {
+    var geom = getPinchGeometry();
+    if (!geom || !map.pinch) return;
+    var factor = map.pinch.distance / geom.distance;
+    var width = map.pinch.viewBox.width * factor;
+    var height = map.pinch.viewBox.height * factor;
+    var rect = map.svg.getBoundingClientRect();
+    var relX = (geom.centerX - rect.left) / Math.max(1, rect.width);
+    var relY = (geom.centerY - rect.top) / Math.max(1, rect.height);
+    setViewBox({
+      x: map.pinch.centerSvg.x - width * relX,
+      y: map.pinch.centerSvg.y - height * relY,
+      width: width,
+      height: height
+    });
   }
 
   function zoomAt(factor, clientX, clientY) {
@@ -526,9 +652,13 @@
   }
 
   function clientToSvg(clientX, clientY) {
+    return clientToSvgWithBox(clientX, clientY, map.viewBox);
+  }
+
+  function clientToSvgWithBox(clientX, clientY, box) {
     var rect = map.svg.getBoundingClientRect();
-    var x = map.viewBox.x + ((clientX - rect.left) / Math.max(1, rect.width)) * map.viewBox.width;
-    var y = map.viewBox.y + ((clientY - rect.top) / Math.max(1, rect.height)) * map.viewBox.height;
+    var x = box.x + ((clientX - rect.left) / Math.max(1, rect.width)) * box.width;
+    var y = box.y + ((clientY - rect.top) / Math.max(1, rect.height)) * box.height;
     return { x: x, y: y };
   }
 
@@ -707,7 +837,7 @@
     els.resultList.addEventListener('click', function (event) {
       var button = event.target.closest('[data-add-key]');
       if (!button) return;
-      var item = exhibitors.find(function (row) { return row.key === button.dataset.addKey; });
+      var item = itemsByKey.get(button.dataset.addKey);
       addItem(item, true);
     });
 
@@ -732,6 +862,7 @@
 
   function init() {
     bindEvents();
+    restoreSelected();
     renderResults([]);
     renderSelected();
     updateSearch();
