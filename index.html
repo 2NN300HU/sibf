@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>SIBF 2026 부스 다중 위치 보기</title>
+    <meta name="description" content="서울국제도서전 참가사를 검색해 여러 부스를 한 지도에서 동시에 표시합니다.">
+    <link rel="stylesheet" href="styles.css">
+    <script src="data/exhibitors.js" defer></script>
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <main class="app" aria-label="서울국제도서전 부스 다중 위치 보기">
+      <section class="panel" aria-label="검색 및 선택 목록">
+        <header class="panel__header">
+          <div>
+            <p class="eyebrow">2026 서울국제도서전</p>
+            <h1>부스 다중 위치 보기</h1>
+          </div>
+          <a class="source-link" href="https://sibf.kr/page/22" target="_blank" rel="noreferrer">원본</a>
+        </header>
+
+        <form class="search" id="search-form" autocomplete="off">
+          <label class="search__label" for="search-input">참가사명 또는 부스번호</label>
+          <div class="search__row">
+            <input id="search-input" name="q" type="search" placeholder="예: 고스트북스, Ghost Books, A101" aria-describedby="search-status">
+            <button class="button button--primary" type="submit">추가</button>
+          </div>
+          <p class="status" id="search-status" aria-live="polite">검색어를 입력하면 결과가 표시됩니다.</p>
+        </form>
+
+        <section class="results" aria-label="검색 결과">
+          <div class="section-head">
+            <h2>검색 결과</h2>
+            <span id="results-count">0</span>
+          </div>
+          <ol class="result-list" id="result-list"></ol>
+        </section>
+
+        <section class="selected" aria-label="선택한 위치">
+          <div class="section-head">
+            <h2>선택한 위치</h2>
+            <div class="selected-actions">
+              <span id="selected-count">0</span>
+              <button class="text-button" id="clear-selected" type="button">전체 삭제</button>
+            </div>
+          </div>
+          <ol class="selected-list" id="selected-list"></ol>
+          <p class="empty-note" id="selected-empty">목록에 추가하면 지도에 동시에 표시됩니다.</p>
+        </section>
+      </section>
+
+      <section class="map-area" aria-label="부스 배치도">
+        <div class="map-toolbar" aria-label="지도 도구">
+          <button class="icon-button" id="zoom-in" type="button" title="확대" aria-label="확대">+</button>
+          <button class="icon-button" id="zoom-out" type="button" title="축소" aria-label="축소">-</button>
+          <button class="icon-button" id="fit-selected" type="button" title="선택 위치 보기" aria-label="선택 위치 보기">◎</button>
+          <button class="icon-button" id="reset-map" type="button" title="초기화" aria-label="지도 초기화">↺</button>
+        </div>
+        <div class="map-viewport" id="map-viewport">
+          <div class="map-stage" id="map-stage">
+            <p class="map-loading">지도를 불러오는 중입니다.</p>
+          </div>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

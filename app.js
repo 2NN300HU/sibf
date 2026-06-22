@@ -1,0 +1,746 @@
+(function () {
+  'use strict';
+
+  var palette = [
+    '#00d46a',
+    '#ff7a00',
+    '#2f80ed',
+    '#f7c948',
+    '#e13d72',
+    '#16a085',
+    '#9b59b6',
+    '#ef4444',
+    '#14b8a6',
+    '#f97316'
+  ];
+
+  var collator = new Intl.Collator('ko-KR', { numeric: true, sensitivity: 'base' });
+  var exhibitors = Array.isArray(window.SIBF_EXHIBITORS) ? window.SIBF_EXHIBITORS.map(normalizeItem) : [];
+  var boothRows = new Map();
+  var selected = new Map();
+  var boothColors = new Map();
+
+  exhibitors.forEach(function (item) {
+    if (!boothRows.has(item.booth)) boothRows.set(item.booth, []);
+    boothRows.get(item.booth).push(item);
+  });
+
+  var els = {
+    form: document.getElementById('search-form'),
+    input: document.getElementById('search-input'),
+    status: document.getElementById('search-status'),
+    resultList: document.getElementById('result-list'),
+    resultsCount: document.getElementById('results-count'),
+    selectedList: document.getElementById('selected-list'),
+    selectedCount: document.getElementById('selected-count'),
+    selectedEmpty: document.getElementById('selected-empty'),
+    clearSelected: document.getElementById('clear-selected'),
+    mapStage: document.getElementById('map-stage'),
+    zoomIn: document.getElementById('zoom-in'),
+    zoomOut: document.getElementById('zoom-out'),
+    fitSelected: document.getElementById('fit-selected'),
+    resetMap: document.getElementById('reset-map')
+  };
+
+  var map = {
+    svg: null,
+    overlay: null,
+    originalViewBox: null,
+    viewBox: null,
+    drag: null,
+    moved: false,
+    suppressClick: false
+  };
+
+  function normalizeItem(raw) {
+    var item = Object.assign({}, raw);
+    item.no = Number(item.no || 0);
+    item.booth = String(item.booth || '').trim();
+    item.origBooth = String(item.origBooth || '').trim();
+    item.nameKo = String(item.nameKo || '').trim();
+    item.nameEn = String(item.nameEn || '').trim();
+    item.countryKo = String(item.countryKo || '').trim();
+    item.countryEn = String(item.countryEn || '').trim();
+    item.key = item.no ? 'no:' + item.no : [item.booth, item.origBooth, item.nameKo, item.nameEn].join('|');
+    item.displayBooth = item.origBooth || item.booth;
+    item.displayName = item.nameKo || item.nameEn || item.displayBooth;
+    item.searchNorm = normalizeText([
+      item.displayBooth,
+      item.booth,
+      item.nameKo,
+      item.nameEn,
+      item.countryKo,
+      item.countryEn
+    ].join(' '));
+    item.searchCompact = compactText(item.searchNorm);
+    item.boothCompact = compactText(item.booth);
+    item.origBoothCompact = compactText(item.origBooth);
+    item.displayBoothCompact = compactText(item.displayBooth);
+    item.nameNorm = normalizeText([item.nameKo, item.nameEn].join(' '));
+    return item;
+  }
+
+  function normalizeText(value) {
+    return String(value || '')
+      .normalize('NFKC')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function compactText(value) {
+    return normalizeText(value).replace(/[^\p{L}\p{N}]/gu, '');
+  }
+
+  function esc(value) {
+    return String(value || '');
+  }
+
+  function setStatus(message, isError) {
+    els.status.textContent = message;
+    els.status.classList.toggle('is-error', !!isError);
+  }
+
+  function search(query) {
+    var norm = normalizeText(query);
+    var compact = compactText(query);
+    if (!norm && !compact) return [];
+
+    return exhibitors
+      .map(function (item) {
+        return { item: item, score: scoreItem(item, norm, compact) };
+      })
+      .filter(function (entry) {
+        return entry.score < Infinity;
+      })
+      .sort(function (a, b) {
+        if (a.score !== b.score) return a.score - b.score;
+        var boothCompare = collator.compare(a.item.displayBooth, b.item.displayBooth);
+        if (boothCompare !== 0) return boothCompare;
+        return collator.compare(a.item.displayName, b.item.displayName);
+      })
+      .slice(0, 80)
+      .map(function (entry) {
+        return entry.item;
+      });
+  }
+
+  function scoreItem(item, norm, compact) {
+    if (!compact && !norm) return Infinity;
+
+    if (compact && (compact === item.boothCompact || compact === item.origBoothCompact || compact === item.displayBoothCompact)) {
+      return 0;
+    }
+    if (compact && (item.boothCompact.startsWith(compact) || item.origBoothCompact.startsWith(compact) || item.displayBoothCompact.startsWith(compact))) {
+      return 10;
+    }
+    if (norm && item.displayName && normalizeText(item.displayName) === norm) return 20;
+    if (norm && item.nameNorm.startsWith(norm)) return 30;
+    if (norm && item.searchNorm.indexOf(norm) !== -1) return 45;
+    if (compact && item.searchCompact.indexOf(compact) !== -1) return 55;
+
+    var terms = norm.split(' ').filter(Boolean);
+    if (terms.length > 1 && terms.every(function (term) { return item.searchNorm.indexOf(term) !== -1; })) {
+      return 65;
+    }
+    return Infinity;
+  }
+
+  function renderResults(items) {
+    els.resultList.replaceChildren();
+    els.resultsCount.textContent = String(items.length);
+
+    items.forEach(function (item) {
+      var li = document.createElement('li');
+      li.className = 'result-item';
+      li.dataset.key = item.key;
+
+      var main = document.createElement('div');
+      main.className = 'item-main';
+
+      var title = document.createElement('span');
+      title.className = 'item-title';
+      var booth = document.createElement('span');
+      booth.className = 'booth-pill';
+      booth.textContent = item.displayBooth;
+      title.append(booth, document.createTextNode(item.displayName));
+
+      var subtitle = document.createElement('span');
+      subtitle.className = 'item-subtitle';
+      subtitle.textContent = getSubtitle(item);
+
+      main.append(title, subtitle);
+
+      var add = document.createElement('button');
+      add.type = 'button';
+      add.className = 'result-add';
+      add.dataset.addKey = item.key;
+      add.title = '목록에 추가';
+      add.setAttribute('aria-label', item.displayName + ' 추가');
+      add.textContent = selected.has(item.key) ? '✓' : '+';
+      add.classList.toggle('is-added', selected.has(item.key));
+
+      li.append(main, add);
+      els.resultList.append(li);
+    });
+  }
+
+  function getSubtitle(item) {
+    var parts = [];
+    if (item.nameKo && item.nameEn) parts.push(item.nameEn);
+    if (item.origBooth && item.origBooth !== item.booth) parts.push('지도 위치 ' + item.booth);
+    if (item.countryKo || item.countryEn) parts.push([item.countryKo, item.countryEn].filter(Boolean).join(' / '));
+    return parts.join(' · ') || '부스 ' + item.displayBooth;
+  }
+
+  function updateSearch() {
+    var query = els.input.value;
+    var results = search(query);
+    renderResults(results);
+
+    if (!exhibitors.length) {
+      setStatus('참가사 데이터가 없습니다. tools/update-sibf-assets.ps1을 실행해 data/exhibitors.js를 생성하세요.', true);
+    } else if (!query.trim()) {
+      setStatus('검색어를 입력하면 결과가 표시됩니다.', false);
+    } else if (!results.length) {
+      setStatus('일치하는 참가사나 부스가 없습니다.', true);
+    } else {
+      setStatus(results.length + '개 결과가 있습니다. + 버튼이나 Enter로 목록에 추가하세요.', false);
+    }
+  }
+
+  function addItem(item, shouldFit) {
+    if (!item) return;
+    selected.set(item.key, item);
+    renderSelected();
+    renderResults(search(els.input.value));
+    renderHighlights();
+    if (map.svg && !getBoothNode(item.booth)) {
+      setStatus(item.displayBooth + '은 지도 SVG에서 찾지 못해 목록에만 추가했습니다.', true);
+    } else {
+      setStatus(item.displayBooth + ' 위치를 목록에 추가했습니다.', false);
+    }
+    if (shouldFit !== false) fitSelectedItems();
+  }
+
+  function addFirstResult() {
+    var results = search(els.input.value);
+    if (!results.length) {
+      setStatus('추가할 검색 결과가 없습니다.', true);
+      return;
+    }
+    addItem(results[0], true);
+  }
+
+  function addFirstByBooth(boothId) {
+    var rows = boothRows.get(boothId) || [];
+    if (!rows.length) return;
+    var target = rows.find(function (item) { return !selected.has(item.key); }) || rows[0];
+    addItem(target, true);
+  }
+
+  function removeItem(key) {
+    selected.delete(key);
+    renderSelected();
+    renderResults(search(els.input.value));
+    renderHighlights();
+  }
+
+  function clearSelected() {
+    selected.clear();
+    boothColors.clear();
+    renderSelected();
+    renderResults(search(els.input.value));
+    renderHighlights();
+  }
+
+  function renderSelected() {
+    var items = Array.from(selected.values());
+    els.selectedList.replaceChildren();
+    els.selectedCount.textContent = String(items.length);
+    els.selectedEmpty.classList.toggle('is-hidden', items.length > 0);
+
+    items.forEach(function (item) {
+      var color = getBoothColor(item.booth);
+      var li = document.createElement('li');
+      li.className = 'selected-item';
+      li.dataset.key = item.key;
+
+      var swatch = document.createElement('span');
+      swatch.className = 'item-swatch';
+      swatch.style.backgroundColor = color;
+
+      var main = document.createElement('div');
+      main.className = 'item-main';
+
+      var title = document.createElement('span');
+      title.className = 'item-title';
+      var booth = document.createElement('span');
+      booth.className = 'booth-pill';
+      booth.textContent = item.displayBooth;
+      title.append(booth, document.createTextNode(item.displayName));
+
+      var subtitle = document.createElement('span');
+      subtitle.className = 'item-subtitle';
+      subtitle.textContent = getSubtitle(item);
+      main.append(title, subtitle);
+
+      var actions = document.createElement('div');
+      actions.className = 'item-actions';
+
+      var show = document.createElement('button');
+      show.type = 'button';
+      show.className = 'item-command';
+      show.dataset.showKey = item.key;
+      show.title = '지도에서 보기';
+      show.setAttribute('aria-label', item.displayName + ' 지도에서 보기');
+      show.textContent = '◎';
+
+      var remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'item-command item-command--remove';
+      remove.dataset.removeKey = item.key;
+      remove.title = '삭제';
+      remove.setAttribute('aria-label', item.displayName + ' 삭제');
+      remove.textContent = '×';
+
+      actions.append(show, remove);
+      li.append(swatch, main, actions);
+      els.selectedList.append(li);
+    });
+  }
+
+  function getBoothColor(booth) {
+    if (!boothColors.has(booth)) {
+      boothColors.set(booth, palette[boothColors.size % palette.length]);
+    }
+    return boothColors.get(booth);
+  }
+
+  function loadMap() {
+    fetch('assets/floorplan.svg')
+      .then(function (response) {
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        return response.text();
+      })
+      .then(function (svgText) {
+        els.mapStage.innerHTML = svgText;
+        setupMap();
+      })
+      .catch(function () {
+        els.mapStage.innerHTML = '<p class="map-error">지도 파일을 불러오지 못했습니다. assets/floorplan.svg가 있는지 확인하세요. 로컬 파일로 직접 열었다면 정적 서버로 실행해야 합니다.</p>';
+      });
+  }
+
+  function setupMap() {
+    map.svg = els.mapStage.querySelector('svg');
+    if (!map.svg) {
+      els.mapStage.innerHTML = '<p class="map-error">지도 SVG를 찾지 못했습니다.</p>';
+      return;
+    }
+
+    map.svg.removeAttribute('width');
+    map.svg.removeAttribute('height');
+    map.svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+    map.originalViewBox = parseViewBox(map.svg.getAttribute('viewBox')) || { x: 0, y: 0, width: 3230, height: 3650 };
+    map.viewBox = Object.assign({}, map.originalViewBox);
+    setViewBox(map.viewBox);
+
+    map.overlay = createSvg('g', { id: 'selection-layer', 'pointer-events': 'none' });
+    map.svg.append(map.overlay);
+    markKnownBooths();
+    bindMapControls();
+    renderHighlights();
+  }
+
+  function parseViewBox(value) {
+    if (!value) return null;
+    var parts = value.split(/\s+/).map(Number);
+    if (parts.length !== 4 || parts.some(isNaN)) return null;
+    return { x: parts[0], y: parts[1], width: parts[2], height: parts[3] };
+  }
+
+  function setViewBox(next) {
+    if (!map.svg || !map.originalViewBox) return;
+    map.viewBox = clampViewBox(next);
+    map.svg.setAttribute('viewBox', [
+      round(map.viewBox.x),
+      round(map.viewBox.y),
+      round(map.viewBox.width),
+      round(map.viewBox.height)
+    ].join(' '));
+  }
+
+  function clampViewBox(box) {
+    var full = map.originalViewBox;
+    var minWidth = full.width / 28;
+    var maxWidth = full.width * 1.18;
+    var width = clamp(box.width, minWidth, maxWidth);
+    var height = width * (box.height / box.width);
+    var minHeight = full.height / 28;
+    var maxHeight = full.height * 1.18;
+    if (height < minHeight) {
+      height = minHeight;
+      width = height * (box.width / box.height);
+    }
+    if (height > maxHeight) {
+      height = maxHeight;
+      width = height * (box.width / box.height);
+    }
+
+    var edgeX = full.width * 0.08;
+    var edgeY = full.height * 0.08;
+    var minX = full.x - edgeX;
+    var maxX = full.x + full.width + edgeX - width;
+    var minY = full.y - edgeY;
+    var maxY = full.y + full.height + edgeY - height;
+
+    return {
+      x: minX <= maxX ? clamp(box.x, minX, maxX) : full.x + (full.width - width) / 2,
+      y: minY <= maxY ? clamp(box.y, minY, maxY) : full.y + (full.height - height) / 2,
+      width: width,
+      height: height
+    };
+  }
+
+  function round(value) {
+    return Math.round(value * 100) / 100;
+  }
+
+  function clamp(value, min, max) {
+    return Math.max(min, Math.min(max, value));
+  }
+
+  function createSvg(name, attrs) {
+    var el = document.createElementNS('http://www.w3.org/2000/svg', name);
+    Object.keys(attrs || {}).forEach(function (key) {
+      el.setAttribute(key, attrs[key]);
+    });
+    return el;
+  }
+
+  function markKnownBooths() {
+    boothRows.forEach(function (_, booth) {
+      var node = getBoothNode(booth);
+      if (!node) return;
+      node.classList.add('booth-hotspot');
+      node.setAttribute('tabindex', '0');
+      node.setAttribute('role', 'button');
+      node.setAttribute('aria-label', booth + ' 부스 추가');
+    });
+  }
+
+  function bindMapControls() {
+    map.svg.addEventListener('wheel', function (event) {
+      event.preventDefault();
+      var factor = event.deltaY > 0 ? 1.12 : 0.88;
+      zoomAt(factor, event.clientX, event.clientY);
+    }, { passive: false });
+
+    map.svg.addEventListener('pointerdown', function (event) {
+      if (event.button !== 0) return;
+      map.drag = {
+        pointerId: event.pointerId,
+        clientX: event.clientX,
+        clientY: event.clientY,
+        viewBox: Object.assign({}, map.viewBox)
+      };
+      map.moved = false;
+      map.svg.classList.add('is-panning');
+      map.svg.setPointerCapture(event.pointerId);
+    });
+
+    map.svg.addEventListener('pointermove', function (event) {
+      if (!map.drag || map.drag.pointerId !== event.pointerId) return;
+      var dx = event.clientX - map.drag.clientX;
+      var dy = event.clientY - map.drag.clientY;
+      if (Math.abs(dx) + Math.abs(dy) > 4) map.moved = true;
+      var scaleX = map.drag.viewBox.width / Math.max(1, map.svg.clientWidth);
+      var scaleY = map.drag.viewBox.height / Math.max(1, map.svg.clientHeight);
+      setViewBox({
+        x: map.drag.viewBox.x - dx * scaleX,
+        y: map.drag.viewBox.y - dy * scaleY,
+        width: map.drag.viewBox.width,
+        height: map.drag.viewBox.height
+      });
+    });
+
+    map.svg.addEventListener('pointerup', endPointer);
+    map.svg.addEventListener('pointercancel', endPointer);
+
+    map.svg.addEventListener('click', function (event) {
+      if (map.suppressClick) {
+        event.preventDefault();
+        return;
+      }
+      var booth = findBoothFromTarget(event.target);
+      if (booth) addFirstByBooth(booth);
+    });
+
+    map.svg.addEventListener('keydown', function (event) {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      var booth = findBoothFromTarget(event.target);
+      if (!booth) return;
+      event.preventDefault();
+      addFirstByBooth(booth);
+    });
+  }
+
+  function endPointer(event) {
+    if (!map.drag || map.drag.pointerId !== event.pointerId) return;
+    map.svg.classList.remove('is-panning');
+    try {
+      map.svg.releasePointerCapture(event.pointerId);
+    } catch (error) {
+      // Pointer capture may already be released by the browser.
+    }
+    map.suppressClick = map.moved;
+    map.drag = null;
+    window.setTimeout(function () {
+      map.suppressClick = false;
+    }, 0);
+  }
+
+  function findBoothFromTarget(target) {
+    var node = target;
+    while (node && node !== map.svg) {
+      if (node.id && boothRows.has(node.id)) return node.id;
+      node = node.parentNode;
+    }
+    return null;
+  }
+
+  function zoomAt(factor, clientX, clientY) {
+    if (!map.svg || !map.viewBox) return;
+    var point = clientToSvg(clientX, clientY);
+    var width = map.viewBox.width * factor;
+    var height = map.viewBox.height * factor;
+    var relX = (point.x - map.viewBox.x) / map.viewBox.width;
+    var relY = (point.y - map.viewBox.y) / map.viewBox.height;
+    setViewBox({
+      x: point.x - width * relX,
+      y: point.y - height * relY,
+      width: width,
+      height: height
+    });
+  }
+
+  function clientToSvg(clientX, clientY) {
+    var rect = map.svg.getBoundingClientRect();
+    var x = map.viewBox.x + ((clientX - rect.left) / Math.max(1, rect.width)) * map.viewBox.width;
+    var y = map.viewBox.y + ((clientY - rect.top) / Math.max(1, rect.height)) * map.viewBox.height;
+    return { x: x, y: y };
+  }
+
+  function zoomBy(factor) {
+    if (!map.svg) return;
+    var rect = map.svg.getBoundingClientRect();
+    zoomAt(factor, rect.left + rect.width / 2, rect.top + rect.height / 2);
+  }
+
+  function resetMap() {
+    if (!map.originalViewBox) return;
+    setViewBox(Object.assign({}, map.originalViewBox));
+  }
+
+  function fitSelectedItems(items) {
+    if (!map.svg) return;
+    var source = items || Array.from(selected.values());
+    if (!source.length) {
+      resetMap();
+      return;
+    }
+
+    var union = null;
+    source.forEach(function (item) {
+      var node = getBoothNode(item.booth);
+      if (!node) return;
+      var box = safeBBox(node);
+      if (!box) return;
+      union = union ? unionBBox(union, box) : box;
+    });
+
+    if (!union) return;
+    setViewBox(viewBoxForBounds(expandBBox(union, Math.max(90, Math.max(union.width, union.height) * 0.22))));
+  }
+
+  function viewBoxForBounds(bounds) {
+    var ratio = Math.max(0.1, (map.svg.clientWidth || 1) / (map.svg.clientHeight || 1));
+    var width = Math.max(bounds.width, 150);
+    var height = Math.max(bounds.height, 150);
+    if (width / height > ratio) {
+      height = width / ratio;
+    } else {
+      width = height * ratio;
+    }
+    return {
+      x: bounds.x + bounds.width / 2 - width / 2,
+      y: bounds.y + bounds.height / 2 - height / 2,
+      width: width,
+      height: height
+    };
+  }
+
+  function renderHighlights() {
+    if (!map.svg || !map.overlay) return;
+    map.overlay.replaceChildren();
+    map.svg.querySelectorAll('.booth-hotspot.is-selected').forEach(function (node) {
+      node.classList.remove('is-selected');
+    });
+
+    var grouped = groupSelectedByBooth();
+    var order = 1;
+    grouped.forEach(function (items, booth) {
+      var node = getBoothNode(booth);
+      if (!node) return;
+      var box = safeBBox(node);
+      if (!box) return;
+
+      node.classList.add('is-selected');
+      var color = getBoothColor(booth);
+      var padded = expandBBox(box, Math.max(18, Math.min(90, Math.max(box.width, box.height) * 0.08)));
+
+      var halo = createSvg('rect', {
+        class: 'selection-halo',
+        x: padded.x,
+        y: padded.y,
+        width: padded.width,
+        height: padded.height,
+        rx: 10,
+        'stroke-width': Math.max(18, Math.min(42, Math.max(padded.width, padded.height) * 0.035))
+      });
+
+      var ring = createSvg('rect', {
+        class: 'selection-ring',
+        x: padded.x,
+        y: padded.y,
+        width: padded.width,
+        height: padded.height,
+        rx: 10,
+        fill: color,
+        stroke: color,
+        'stroke-width': Math.max(8, Math.min(24, Math.max(padded.width, padded.height) * 0.018))
+      });
+
+      var pin = createPin(box, color, String(order));
+      map.overlay.append(halo, ring, pin);
+      order += 1;
+    });
+  }
+
+  function createPin(box, color, label) {
+    var centerX = box.x + box.width / 2;
+    var centerY = box.y + box.height / 2;
+    var radius = Math.max(26, Math.min(46, Math.max(box.width, box.height) * 0.12));
+    var group = createSvg('g', {
+      class: 'selection-pin',
+      transform: 'translate(' + centerX + ' ' + centerY + ')',
+      'pointer-events': 'none'
+    });
+    var circle = createSvg('circle', { r: radius, fill: color });
+    var text = createSvg('text', { y: 1 });
+    text.style.fill = readableTextColor(color);
+    text.textContent = label;
+    group.append(circle, text);
+    return group;
+  }
+
+  function readableTextColor(hex) {
+    var value = hex.replace('#', '');
+    if (value.length !== 6) return '#111';
+    var r = parseInt(value.slice(0, 2), 16) / 255;
+    var g = parseInt(value.slice(2, 4), 16) / 255;
+    var b = parseInt(value.slice(4, 6), 16) / 255;
+    var lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    return lum < 0.48 ? '#fff' : '#111';
+  }
+
+  function groupSelectedByBooth() {
+    var grouped = new Map();
+    selected.forEach(function (item) {
+      if (!grouped.has(item.booth)) grouped.set(item.booth, []);
+      grouped.get(item.booth).push(item);
+    });
+    return grouped;
+  }
+
+  function getBoothNode(booth) {
+    if (!map.svg || !booth) return null;
+    return map.svg.getElementById ? map.svg.getElementById(booth) : document.getElementById(booth);
+  }
+
+  function safeBBox(node) {
+    try {
+      var box = node.getBBox();
+      if (!box || !isFinite(box.x) || !isFinite(box.y) || box.width <= 0 || box.height <= 0) return null;
+      return { x: box.x, y: box.y, width: box.width, height: box.height };
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function expandBBox(box, pad) {
+    return {
+      x: box.x - pad,
+      y: box.y - pad,
+      width: box.width + pad * 2,
+      height: box.height + pad * 2
+    };
+  }
+
+  function unionBBox(a, b) {
+    var x1 = Math.min(a.x, b.x);
+    var y1 = Math.min(a.y, b.y);
+    var x2 = Math.max(a.x + a.width, b.x + b.width);
+    var y2 = Math.max(a.y + a.height, b.y + b.height);
+    return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
+  }
+
+  function bindEvents() {
+    els.form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      addFirstResult();
+    });
+
+    els.input.addEventListener('input', updateSearch);
+
+    els.resultList.addEventListener('click', function (event) {
+      var button = event.target.closest('[data-add-key]');
+      if (!button) return;
+      var item = exhibitors.find(function (row) { return row.key === button.dataset.addKey; });
+      addItem(item, true);
+    });
+
+    els.selectedList.addEventListener('click', function (event) {
+      var show = event.target.closest('[data-show-key]');
+      if (show) {
+        var item = selected.get(show.dataset.showKey);
+        if (item) fitSelectedItems([item]);
+        return;
+      }
+
+      var remove = event.target.closest('[data-remove-key]');
+      if (remove) removeItem(remove.dataset.removeKey);
+    });
+
+    els.clearSelected.addEventListener('click', clearSelected);
+    els.zoomIn.addEventListener('click', function () { zoomBy(0.82); });
+    els.zoomOut.addEventListener('click', function () { zoomBy(1.18); });
+    els.fitSelected.addEventListener('click', function () { fitSelectedItems(); });
+    els.resetMap.addEventListener('click', resetMap);
+  }
+
+  function init() {
+    bindEvents();
+    renderResults([]);
+    renderSelected();
+    updateSearch();
+    loadMap();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
